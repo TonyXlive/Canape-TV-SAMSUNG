@@ -1,4 +1,4 @@
-/* Canapé TV (Samsung Tizen) — lecteur : direct (zapping, liste des chaînes, guide) et vidéo à la demande (reprise, avance rapide). */
+/* Canapé TV (LG webOS) — lecteur : direct (zapping, liste des chaînes, guide) et vidéo à la demande (reprise, avance rapide). */
 (function (global) {
   'use strict';
   var U = global.U, App = global.App, UserData = global.UserData;
@@ -6,7 +6,7 @@
   function PlayerScreen(item, context, startPos) {
     var self = this;
     this.el = U.el('div', 'screen player');
-    // Sur la TV : lecteur intégré de Samsung (meilleur son) ; sinon la balise <video> standard
+    // Sur la TV Samsung : lecteur intégré de la TV (bon son 5.1 / Dolby) ; sinon la balise <video> standard
     this.useAvPlay = !!(global.AvPlay && global.AvPlay.available());
     this.video = this.useAvPlay ? global.AvPlay.create() : document.createElement('video');
     this.video.setAttribute('playsinline', '');
@@ -43,6 +43,10 @@
     this.trackBox = U.el('div', 'track-panel');
     this.el.appendChild(this.trackBox);
     this.tracksOpen = false;
+    // bouton « Passer l'intro » (animés)
+    this.skipBtn = U.el('div', 'skip-btn');
+    this.el.appendChild(this.skipBtn);
+    U.pointer(this.skipBtn, null, function () { self.doSkip(); });
     // carte « Épisode suivant » (dernières secondes d'un épisode)
     this.nextCard = U.el('div', 'next-card');
     this.el.appendChild(this.nextCard);
@@ -103,6 +107,11 @@
   PlayerScreen.prototype.load = function (item, context, startPos) {
     var self = this;
     this.saveProgress();
+    if (this.item && this.item.kind === 'live' && item.kind === 'live' && this.item.id !== item.id) {
+      this.prevLive = { item: this.item, context: this.context };
+    }
+    this.stillOn = null;
+    if (this.nextCard) this.nextCard.classList.remove('still');
     this.item = item;
     if (context) this.context = context;
     if (!this.context || !this.context.items) this.context = { items: [item] };
@@ -111,11 +120,25 @@
     this.startPos = startPos || 0;
     this.startTries = 0;
     this.retried = false;
+    this.hasPlayed = false;
+    this.goodTime = 0;
+    this.extList = null;
+    this.extState = '';
+    this.extCues = null;
+    this.extOn = null;
+    this.subOffset = 0;
+    this.troubleAt = null;
+    this.recoverN = 0;
     this.prefsApplied = { audio: false, sub: false };
     this.nextDismissed = false;
     this.hideNextCard();
+    this.loadSkips();
     this.setSubTrack(null);
+    this.applySubStyle();
     if (this.tracksOpen) this.closeTracks();
+    // sous-titres trouvés sur internet déjà choisis pour cette série : on les recherche tout de suite
+    var spx = !this.isLive() && item.seriesRef ? UserData.trackPrefs(item.seriesRef) : null;
+    if (spx && spx.extSub) { this.subOffset = +spx.subOffset || 0; this.searchExt(spx.extSub); }
     this.errorBox.style.display = 'none';
     this.loading(true);
     this.el.className = 'screen player ' + (this.isLive() ? 'is-live' : 'is-vod') + (this.useAvPlay ? ' avplay' : '');
@@ -144,12 +167,37 @@
     var self = this;
     if (on) {
       this.stallTimer = setTimeout(function () {
+        // film ou épisode bloqué en plein milieu : on relance au même endroit (ou un peu plus loin)
+        if (self.recover()) return;
         self.showError('Le flux met du temps à répondre…', 'La chaîne est peut-être hors ligne ou ton nombre d\'écrans est atteint.');
-      }, 25000);
+      }, !this.isLive() && this.hasPlayed ? 12000 : 25000);
     }
   };
 
+  // Film ou épisode qui s'arrête en plein milieu (coupure du flux, passage abîmé dans le fichier) :
+  // on relance au même endroit, puis on saute quelques secondes de plus à chaque essai.
+  var JUMPS = [0, 3, 8, 15, 30, 60, 90];
+  PlayerScreen.prototype.recover = function () {
+    if (this.isLive() || !this.hasPlayed) return false;
+    var pos = this.goodTime || 0;
+    if (this.troubleAt === null || pos > this.troubleAt + 20) { this.troubleAt = pos; this.recoverN = 0; }
+    if (this.recoverN >= JUMPS.length) return false;
+    var jump = JUMPS[this.recoverN++];
+    var target = this.troubleAt + jump;
+    var dur = this.duration();
+    // tout près de la fin : l'épisode est terminé
+    if (dur && target >= dur - 3) { this.onEnded(); return true; }
+    this.errorBox.style.display = 'none';
+    global.toast(jump ? 'Passage illisible : reprise à ' + U.duration(target) : 'Coupure du flux : reprise…');
+    this.startPos = target;
+    this.startTries = 0;
+    this.playUrl(this.currentUrl);
+    this.loading(true);
+    return true;
+  };
+
   PlayerScreen.prototype.onError = function () {
+    if (!this.isLive() && this.recover()) return;
     // Un flux Xtream refusé en HLS passe souvent en MPEG-TS (et inversement) : on essaie une fois.
     var url = this.currentUrl || '';
     if (this.isLive() && !this.retried && /\/live\/[^/]+\/[^/]+\/\d+\.(m3u8|ts)$/.test(url)) {
@@ -173,6 +221,11 @@
   PlayerScreen.prototype.onEnded = function () {
     this.ended = true;
     if (!this.isLive()) UserData.markWatched(this.item);
+    // minuteur « à la fin de l'épisode » : on s'arrête là
+    if (this.sleepAtEnd()) {
+      if (this.item.kind === 'episode') UserData.setProgress(this.item, 0, 0);
+      return this.goodNight();
+    }
     if (this.item.kind === 'episode') {
       UserData.setProgress(this.item, 0, 0);
       var next = this.context.items[this.index + 1];
@@ -180,6 +233,9 @@
       if (next) {
         next.seriesRef = this.item.seriesRef;
         next.seriesName = this.item.seriesName;
+        this.autoCount = (this.autoCount || 0) + 1;
+        // 3 épisodes enchaînés sans toucher la télécommande : on demande avant de continuer (comme Netflix)
+        if (this.autoCount >= 3) return this.askStillWatching(next);
         global.toast('Épisode suivant : ' + next.name);
         this.load(next, null, 0);
         return;
@@ -188,12 +244,20 @@
     if (!this.isLive()) { UserData.setProgress(this.item, 0, 0); App.pop(); }
   };
 
+  // Début du générique de fin : celui d'AniSkip s'il est connu, sinon (animés) les 7 dernières minutes.
+  PlayerScreen.prototype.creditsAt = function () {
+    var segs = this.skipSegs || [], i;
+    for (i = 0; i < segs.length; i++) if (segs[i].type === 'ed' && segs[i].start > 0) return segs[i].start;
+    if (this.item && this.item.kind === 'episode' && global.Skip && global.Skip.isAnime(this.item)) return UserData.animeEndAt(this.duration());
+    return 0;
+  };
+
   PlayerScreen.prototype.saveProgress = function () {
     if (!this.item || this.isLive()) return;
     var v = this.video;
     if (this.startPos) return; // la reprise n'est pas encore faite : ne pas écraser la position enregistrée
     if (this.ended) { this.ended = false; return; }
-    if (v.currentTime > 0) UserData.setProgress(this.item, v.currentTime, this.duration());
+    if (v.currentTime > 0) UserData.setProgress(this.item, v.currentTime, this.duration(), this.creditsAt());
     // dernier épisode regardé jusqu'au bout : la série est terminée
     if (this.item.kind === 'episode' && this.item.seriesRef && UserData.isWatched(this.item.id) && !this.context.items[this.index + 1]) UserData.markSeriesDone(this.item.seriesRef);
   };
@@ -219,7 +283,7 @@
       this.epgNow.appendChild(U.el('div', 'osd-epg-empty', 'Pas d\'informations sur le programme'));
       this.bottom.appendChild(this.epgNow);
       this.bottom.appendChild(this.trackButton());
-      this.bottom.appendChild(U.el('div', 'osd-keys', 'OK  Liste des chaînes     ▲ / CH ▲  Chaîne suivante     ▼ / CH ▼  Chaîne précédente     ROUGE  Ma liste     VERT  Audio et sous-titres     RETOUR  Quitter'));
+      this.bottom.appendChild(U.el('div', 'osd-keys', 'OK  Liste des chaînes     ▲▼  Zapper     BLEU  Chaîne précédente     ROUGE  Ma liste     VERT  Audio et sous-titres     RETOUR  Quitter'));
       this.loadEpg();
     } else {
       var title = it.kind === 'episode'
@@ -236,7 +300,9 @@
         if (!dur || !r.width || !e || e.clientX === undefined) return;
         var ratio = U.clamp((e.clientX - r.left) / r.width, 0, 1);
         self.seekTarget = null;
+        var fromT = v.currentTime;
         try { v.currentTime = U.clamp(ratio * dur, 0, dur - 2); } catch (err) { /* rien */ }
+        self.noteSeek(fromT, ratio * dur);
         self.onTime();
         self.showOsd(true);
       });
@@ -256,7 +322,7 @@
       this.vodBar = bar;
       this.buildControls();
       this.bottom.appendChild(U.el('div', 'osd-keys', '◀▶  Choisir un bouton     OK  Valider     ▲  Barre de lecture (◀▶ pour avancer)' +
-        (this.item.kind === 'episode' ? '     CH ▲  Épisode suivant     CH ▼  Épisode précédent' : '') + '     RETOUR  Quitter'));
+        (this.item.kind === 'episode' ? '     CH ▲▼  Épisode suivant / précédent' : '') + '     RETOUR  Quitter'));
     }
   };
 
@@ -305,6 +371,7 @@
   var ICONS = {
     play: '<path d="M8 5v14l11-7z"/>',
     pause: '<path d="M6 5h4v14H6zM14 5h4v14h-4z"/>',
+    sleep: '<path d="M12.3 3a8.5 8.5 0 1 0 8.6 11.2A7 7 0 0 1 12.3 3z"/>',
     prev: '<path d="M6 6h2v12H6zM9.5 12L18 18V6z"/>',
     next: '<path d="M16 6h2v12h-2zM6 18l8.5-6L6 6z"/>',
     back10: '<path d="M12 5V2L7 6l5 4V7a6 6 0 1 1-6 6H4a8 8 0 1 0 8-8z"/><text x="12" y="16.3" font-size="6.5" font-weight="800" text-anchor="middle" font-family="Arial, sans-serif">10</text>',
@@ -352,11 +419,51 @@
     add('fwd10', 'fwd10', '', true, function () { self.seek(10); self.ctrlFocus = 'fwd10'; });
     if (this.nextItem()) add('next', 'next', 'Épisode suivant', false, function () { self.goNext(); });
     add('audio', 'subs', 'Audio et sous-titres', false, function () { self.openTracks(); });
+    if (!this.isLive()) add('sleep', 'sleep', sleepLabel(), false, function () { self.cycleSleep(); });
     this.ctrls = list;
     this.ctrlFocus = 'pause';
     this.bottom.appendChild(row);
     this.paintControls();
   };
+
+  // ------------------------------------------------------------ minuteur de sommeil
+  // Réglé pour toute la soirée (il reste actif d'un épisode à l'autre).
+  var SLEEP_STEPS = [0, 15, 30, 45, 60, 90, -1]; // -1 : à la fin de l'épisode
+  var sleep = { step: 0, at: 0 };
+  function sleepLabel() {
+    var m = SLEEP_STEPS[sleep.step];
+    if (!m) return 'Minuteur';
+    if (m < 0) return 'Arrêt à la fin';
+    return 'Arrêt dans ' + Math.max(1, Math.round((sleep.at - Date.now()) / 60000)) + ' min';
+  }
+  PlayerScreen.prototype.cycleSleep = function () {
+    sleep.step = (sleep.step + 1) % SLEEP_STEPS.length;
+    var m = SLEEP_STEPS[sleep.step];
+    sleep.at = m > 0 ? Date.now() + m * 60000 : 0;
+    global.toast(!m ? 'Minuteur arrêté' : m < 0 ? 'Arrêt à la fin de ' + (this.item.kind === 'episode' ? 'cet épisode' : 'ce film') : 'Arrêt dans ' + m + ' minutes');
+    this.refreshSleepLabel();
+  };
+  PlayerScreen.prototype.refreshSleepLabel = function () {
+    U.each(this.ctrls || [], function (c) {
+      if (c.id !== 'sleep') return;
+      var l = c.el.querySelector('.ctrl-label');
+      if (l) l.textContent = sleepLabel();
+    });
+  };
+  PlayerScreen.prototype.sleepAtEnd = function () { return SLEEP_STEPS[sleep.step] === -1; };
+  PlayerScreen.prototype.checkSleep = function () {
+    if (!sleep.at) return;
+    if (Date.now() >= sleep.at) return this.goodNight();
+    if (!this.sleepShownAt || Date.now() - this.sleepShownAt > 20000) { this.sleepShownAt = Date.now(); this.refreshSleepLabel(); }
+  };
+  PlayerScreen.prototype.goodNight = function () {
+    sleep.step = 0; sleep.at = 0;
+    try { this.saveProgress(); } catch (e) { /* rien */ }
+    try { this.video.pause(); } catch (e2) { /* rien */ }
+    global.toast('Bonne nuit : la lecture est arrêtée');
+    App.pop();
+  };
+  PlayerScreen.SLEEP = sleep;
 
   PlayerScreen.prototype.paintControls = function () {
     if (!this.ctrls) return;
@@ -393,7 +500,39 @@
     if (!next) return;
     next.seriesRef = this.item.seriesRef; next.seriesName = this.item.seriesName;
     this.saveProgress();
+    // passer à l'épisode suivant après en avoir vu l'essentiel : celui-ci compte comme vu
+    var dur = this.duration(), pos = this.video.currentTime || 0;
+    if (dur > 0 && pos / dur >= 0.7 && !UserData.isWatched(this.item.id)) UserData.setProgress(this.item, dur, dur);
+    this.autoCount = 0;
     global.toast('Épisode suivant : ' + next.name);
+    this.load(next, null, 0);
+  };
+
+  PlayerScreen.prototype.askStillWatching = function (next) {
+    var self = this;
+    this.hideNextCard();
+    this.stillOn = next;
+    try { this.video.pause(); } catch (e) { /* rien */ }
+    U.clear(this.nextCard);
+    this.nextCard.appendChild(U.el('div', 'next-card-kicker', 'Tu regardes toujours ?'));
+    this.nextCard.appendChild(U.el('div', 'next-card-title', 'Ensuite : S' + U.pad(next.season || 1) + 'E' + U.pad(next.episode || 1) + ' · ' + next.name));
+    var b = U.el('div', 'next-card-btn', '▶  Continuer');
+    U.pointer(b, null, function () { self.continueWatching(); });
+    this.nextCard.appendChild(b);
+    this.nextCard.appendChild(U.el('div', 'next-card-keys', 'OK  Continuer     RETOUR  Arrêter'));
+    this.nextCard.style.display = 'block';
+    this.nextCard.classList.add('still');
+    this.el.classList.add('still-on');
+  };
+
+  PlayerScreen.prototype.continueWatching = function () {
+    var next = this.stillOn;
+    if (!next) return;
+    this.stillOn = null;
+    this.autoCount = 0;
+    this.nextCard.classList.remove('still');
+    this.el.classList.remove('still-on');
+    this.hideNextCard();
     this.load(next, null, 0);
   };
 
@@ -409,6 +548,24 @@
     if (!next || !dur || this.nextDismissed || this.seekTarget !== null) { if (this.nextCardOn && !next) this.hideNextCard(); return; }
     var left = dur - v.currentTime;
     var zone = Math.min(45, dur * 0.1);
+    // générique de fin connu (animés) : la carte apparaît dès qu'il commence, avec 10 s avant d'enchaîner
+    var ed = null;
+    U.each(this.skipSegs || [], function (sg) { if (sg.type === 'ed' && !sg.learned) ed = sg; });
+    if (ed && v.currentTime >= ed.start && left > zone) {
+      if (this.edShownAt === undefined || this.edShownAt === null) this.edShownAt = v.currentTime;
+      left = 10 - (v.currentTime - this.edShownAt);
+      if (left <= 0) {
+        this.edShownAt = null;
+        this.hideNextCard();
+        if (this.sleepAtEnd()) { UserData.markWatched(this.item); return this.goodNight(); }
+        this.autoCount = (this.autoCount || 0) + 1;
+        if (this.autoCount >= 3) return this.askStillWatching(next);
+        next.seriesRef = this.item.seriesRef; next.seriesName = this.item.seriesName;
+        global.toast('Épisode suivant : ' + next.name);
+        return this.load(next, null, 0);
+      }
+      zone = 11;
+    } else this.edShownAt = null;
     if (left <= zone && left > 0.3) {
       if (!this.nextCardOn) {
         U.clear(this.nextCard);
@@ -424,8 +581,90 @@
     } else if (this.nextCardOn) this.hideNextCard();
   };
 
+  // ------------------------------------------------------------ passer l'intro / le récap / le générique (animés)
+
+  var SKIP_LABEL = { op: 'Passer l\'intro', recap: 'Passer le récap', ed: 'Passer le générique' };
+
+  PlayerScreen.prototype.loadSkips = function () {
+    var self = this, it = this.item;
+    this.skipSegs = [];
+    this.skipSeg = null;
+    this.skipDone = {};
+    if (this.skipBtn) this.skipBtn.style.display = 'none';
+    if (!global.Skip || this.isLive() || it.kind !== 'episode') return;
+    var tries = 0;
+    (function go() {
+      // on attend de connaître la durée (pour choisir les bons horaires), 3 s au plus
+      var dur = self.duration();
+      if (!dur && tries++ < 6) return setTimeout(function () { if (self.item === it) go(); }, 500);
+      global.Skip.lookup(it, dur, function (segs) {
+        if (self.item !== it) return;
+        segs = (segs || []).slice();
+        // pas d'horaires dans la base : on reprend le générique que tu as sauté sur un épisode précédent
+        var hasOp = false;
+        U.each(segs, function (sg) { if (sg.type === 'op') hasOp = true; });
+        var li = !hasOp && it.seriesRef ? UserData.intro(it.seriesRef) : null;
+        if (li) segs.push({ type: 'op', start: Math.max(0, li.start - 10), end: li.end, learned: true });
+        self.skipSegs = segs;
+        self.checkSkip();
+      });
+    })();
+  };
+
+  // Générique sauté à la main au début d'un épisode : retenu pour les épisodes suivants de la série
+  PlayerScreen.prototype.noteSeek = function (from, to) {
+    var it = this.item;
+    if (!it || it.kind !== 'episode' || !it.seriesRef || from === undefined || from === null) return;
+    var jump = to - from;
+    if (from > 420 || jump < 25 || jump > 200) return;
+    for (var i = 0; i < (this.skipSegs || []).length; i++) if (this.skipSegs[i].type === 'op' && !this.skipSegs[i].learned) return;
+    var known = UserData.intro(it.seriesRef);
+    UserData.setIntro(it.seriesRef, { start: from, end: to });
+    if (!known) global.toast('Générique retenu : « Passer l\'intro » apparaîtra sur les prochains épisodes');
+  };
+
+  PlayerScreen.prototype.checkSkip = function () {
+    var t = this.video.currentTime, seg = null;
+    for (var i = 0; i < (this.skipSegs || []).length; i++) {
+      var s = this.skipSegs[i];
+      if (t >= s.start - 0.5 && t < s.end - 1.5 && !this.skipDone[i]) { seg = s; seg.i = i; break; }
+    }
+    if (seg && seg.type === 'ed' && this.nextCardOn) seg = null;
+    if (seg && (seg.type === 'op' || seg.type === 'recap') && global.Settings.get().autoSkip && this.seekTarget === null) {
+      this.skipDone[seg.i] = true;
+      global.toast(seg.type === 'op' ? 'Intro passée' : 'Récap passé');
+      try { this.video.currentTime = seg.end; } catch (e) { /* rien */ }
+      seg = null;
+    }
+    if (seg !== this.skipSeg) {
+      this.skipSeg = seg;
+      if (seg) {
+        U.clear(this.skipBtn);
+        this.skipBtn.appendChild(U.el('span', 'skip-label', SKIP_LABEL[seg.type] || 'Passer'));
+        this.skipBtn.appendChild(U.el('span', 'skip-key', 'OK'));
+        this.skipBtn.style.display = 'block';
+      } else this.skipBtn.style.display = 'none';
+    }
+  };
+
+  PlayerScreen.prototype.doSkip = function () {
+    var seg = this.skipSeg;
+    if (!seg) return;
+    this.skipDone[seg.i] = true;
+    this.skipSeg = null;
+    this.skipBtn.style.display = 'none';
+    if (seg.type === 'ed' && this.nextItem()) return this.goNext();
+    try { this.video.currentTime = Math.min(seg.end, (this.duration() || seg.end + 1) - 1); } catch (e) { /* rien */ }
+    this.onTime();
+  };
+
   PlayerScreen.prototype.onTime = function () {
-    if (!this.isLive()) this.checkNextCard();
+    var vv = this.video;
+    if (this.extCues) this.showExtCues();
+    // dernière position lue correctement (pour reprendre au bon endroit après une coupure)
+    if (!this.startPos && !vv.paused && !vv.seeking && vv.currentTime > 0.5) { this.goodTime = vv.currentTime; this.hasPlayed = true; }
+    if (!this.isLive()) { this.checkNextCard(); this.checkSkip(); }
+    this.checkSleep();
     if (this.isLive() || !this.vodFill) return;
     var v = this.video;
     var dur = this.duration();
@@ -433,7 +672,8 @@
     this.vodFill.style.width = dur ? (v.currentTime / dur * 100) + '%' : '0';
     this.vodSeek.style.left = dur ? (cur / dur * 100) + '%' : '0';
     this.vodCur.textContent = U.duration(cur);
-    this.vodDur.textContent = dur ? '-' + U.duration(dur - cur) : '';
+    // temps restant, et l'heure à laquelle ce sera fini
+    this.vodDur.textContent = dur ? '-' + U.duration(dur - cur) + '   ·   fin à ' + U.hhmm(Date.now() + (dur - cur) * 1000) : '';
     this.vodState.textContent = this.seekTarget !== null ? (this.seekTarget > v.currentTime ? '▶▶' : '◀◀') : (v.paused ? '❚❚  Pause' : '');
   };
 
@@ -502,6 +742,7 @@
   // ------------------------------------------------------------ Magic Remote
 
   PlayerScreen.prototype.onPointerMove = function () {
+    if (!this.stillOn) this.autoCount = 0;
     if (!this.listOpen) this.showOsd(true);
   };
 
@@ -577,12 +818,14 @@
     var dur = this.duration();
     if (!dur) return;
     var self = this;
+    if (this.seekTarget === null) this.seekFrom = v.currentTime;
     this.seekTarget = U.clamp((this.seekTarget !== null ? this.seekTarget : v.currentTime) + delta, 0, dur - 2);
     this.showOsd(false);
     this.onTime();
     clearTimeout(this.seekTimer);
     this.seekTimer = setTimeout(function () {
       try { v.currentTime = self.seekTarget; } catch (e) { /* rien */ }
+      self.noteSeek(self.seekFrom, self.seekTarget);
       self.seekTarget = null;
       self.onTime();
       self.showOsd(true);
@@ -601,6 +844,7 @@
   // ------------------------------------------------------------ touches
 
   PlayerScreen.prototype.onKey = function (k) {
+    if (!this.stillOn) this.autoCount = 0;
     if (this.tracksOpen) return this.tracksKey(k);
     if (k === 'green') return this.openTracks();
     if (this.isLive()) return this.liveKey(k);
@@ -624,9 +868,9 @@
       return;
     }
     if (k === 'back' || k === 'stop') return App.pop();
-    // comme sur la TV : CH ▲ (ou ▲) = chaîne suivante, CH ▼ (ou ▼) = chaîne précédente
-    if (k === 'up' || k === 'chup') return this.zap(1);
-    if (k === 'down' || k === 'chdown') return this.zap(-1);
+    // CH+ : chaîne suivante (numéro plus grand), CH− : précédente, comme sur la TV
+    if (k === 'up' || k === 'chdown') return this.zap(-1);
+    if (k === 'down' || k === 'chup') return this.zap(1);
     if (k === 'enter' || k === 'left') return this.openList();
     if (k === 'info' || k === 'right') { this.renderOsd(); return this.showOsd(true); }
     if (k === 'red') {
@@ -635,10 +879,23 @@
       this.renderOsd();
       return this.showOsd(true);
     }
+    if (k === 'blue') {
+      // retour à la chaîne regardée juste avant (et inversement)
+      if (!this.prevLive) return global.toast('Pas encore de chaîne précédente');
+      var p = this.prevLive;
+      this.load(p.item, p.context, 0);
+      global.toast('Chaîne précédente : ' + p.item.name);
+      return;
+    }
     if (k.indexOf('digit') === 0) return this.typeDigit(k.slice(5));
   };
 
   PlayerScreen.prototype.vodKey = function (k) {
+    if (this.stillOn) {
+      if (k === 'enter' || k === 'play' || k === 'playpause') return this.continueWatching();
+      if (k === 'back' || k === 'stop') { this.stillOn = null; return App.pop(); }
+      return;
+    }
     if (this.nextCardOn) {
       if (k === 'enter') return this.goNext();
       if (k === 'back') { this.nextDismissed = true; return this.hideNextCard(); }
@@ -648,10 +905,11 @@
     if (k === 'play') { if (this.video.paused) this.togglePause(); return; }
     if (k === 'pause') { if (!this.video.paused) this.togglePause(); return; }
     if (k === 'rw' || k === 'ff') { this.ctrlFocus = 'bar'; this.paintControls(); return this.seek(k === 'ff' ? 60 : -60); }
-    // CH ▲ = épisode suivant, CH ▼ = épisode précédent
     if (k === 'chup') return this.goNext();
     if (k === 'chdown') return this.goPrev();
     var osdOn = this.el.className.indexOf('osd-on') !== -1;
+    // bouton « Passer l'intro » affiché : OK le déclenche (comme sur Crunchyroll), JAUNE aussi
+    if (this.skipSeg && (k === 'yellow' || (k === 'enter' && !osdOn))) return this.doSkip();
     if (!osdOn) {
       // bandeau masqué : OK = pause, ◀▶ = reculer / avancer de 10 s, ▲▼ = afficher les commandes
       if (k === 'enter') { this.ctrlFocus = 'pause'; this.paintControls(); return this.togglePause(); }
@@ -716,6 +974,10 @@
         subs.push({ i: i, label: trackLabel(tt[i], i, 'sub'), on: tt[i] === this.subTrack, lang: langCode(tt[i].language) });
       }
     }
+    var self = this;
+    U.each(this.extList || [], function (x, k) {
+      subs.push({ ext: k, label: x.label, on: self.extOn === k, lang: x.lang });
+    });
     return { audio: audio, subs: subs };
   };
 
@@ -723,7 +985,12 @@
     var at = this.video.audioTracks;
     if (!at || !at[idx]) return;
     for (var i = 0; i < at.length; i++) at[i].enabled = i === idx;
-    global.Settings.set({ audioLang: langCode(at[idx].language) || '' });
+  };
+
+  // Choix fait à la main : retenu pour toutes les vidéos, et en priorité pour cette série.
+  PlayerScreen.prototype.saveTrackPref = function (prefs) {
+    global.Settings.set(prefs);
+    if (this.item && this.item.kind === 'episode' && this.item.seriesRef) UserData.setTrackPrefs(this.item.seriesRef, prefs);
   };
 
   // Sous-titres : on lit les répliques nous-mêmes et on les affiche (idx = null : désactivés).
@@ -736,6 +1003,8 @@
     }
     this.subTrack = track || null;
     this.subBox.textContent = '';
+    this.extCues = null;
+    this.extOn = null;
     if (!track) return;
     try { track.mode = 'hidden'; } catch (e3) { /* rien */ }
     this.subHandler = function () { self.showCues(); };
@@ -751,9 +1020,157 @@
     this.subBox.style.display = out.length ? 'block' : 'none';
   };
 
+  // ------------------------------------------------ sous-titres trouvés sur internet (OpenSubtitles)
+  var LANG_NAMES = { fre: 'Français', eng: 'Anglais', spa: 'Espagnol', ger: 'Allemand', ita: 'Italien', por: 'Portugais' };
+
+  // Lit un fichier SRT ou WebVTT : [{s, e, text}] (secondes)
+  function parseSubs(text) {
+    var out = [], blocks = String(text || '').replace(/\r/g, '').replace(/^\uFEFF/, '').split(/\n\s*\n/);
+    function t(v) {
+      var m = /(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})/.exec(v);
+      if (!m) return NaN;
+      return (+m[1] || 0) * 3600 + (+m[2]) * 60 + (+m[3]) + (+((m[4] + '00').slice(0, 3))) / 1000;
+    }
+    U.each(blocks, function (b) {
+      var lines = b.split('\n'), i = 0;
+      while (i < lines.length && lines[i].indexOf('-->') === -1) i++;
+      if (i >= lines.length) return;
+      var parts = lines[i].split('-->'), s = t(parts[0]), e = t(parts[1]);
+      var txt = lines.slice(i + 1).join('\n').replace(/<[^>]+>/g, '').replace(/\{[^}]*\}/g, '').trim();
+      if (!isNaN(s) && !isNaN(e) && txt) out.push({ s: s, e: e, text: txt });
+    });
+    out.sort(function (a, b) { return a.s - b.s; });
+    return out;
+  }
+  PlayerScreen.parseSubs = parseSubs;
+
+  // Recherche les sous-titres de la vidéo sur internet (want : langue à activer dès qu'ils sont trouvés)
+  PlayerScreen.prototype.searchExt = function (want) {
+    var self = this, it = this.item;
+    if (this.isLive() || !global.Net.hasService || this.extState === 'loading' || this.extState === 'done') {
+      if (want && this.extState === 'done') this.autoExt(want);
+      return;
+    }
+    var isEp = it.kind === 'episode';
+    var s = isEp && it.seriesRef && global.Library.byId(it.seriesRef);
+    var raw = isEp ? ((s && s.name) || it.seriesName || '') : (it.name || '');
+    var ym = /\b(19\d\d|20\d\d)\b/.exec(raw + ' ' + (it.year || (s && s.year) || ''));
+    var name = global.Skip ? global.Skip.cleanName(raw) : raw;
+    var token = this.extToken = {};
+    this.extState = 'loading';
+    this.extWant = want || this.extWant || '';
+    if (this.tracksOpen) this.renderTracks();
+    global.Net.api('/subs/search', { type: isEp ? 'series' : 'movie', name: name, year: ym ? ym[1] : '', season: it.season || '', episode: it.episode || '', langs: 'fre,eng' }, function (err, d) {
+      if (token !== self.extToken) return;
+      self.extState = 'done';
+      var list = [], seen = {};
+      var all = (!err && d && d.list) || [];
+      // par langue : version « passages en langue étrangère » d'abord, puis 2 versions complètes au plus
+      U.each(['fre', 'eng'], function (lg) {
+        var mine = all.filter(function (x) { return x.lang === lg; });
+        mine.sort(function (a, b) { return (a.hi ? 1 : 0) - (b.hi ? 1 : 0); });
+        var forced = U.find(mine, function (x) { return x.forced; });
+        if (forced) list.push({ lang: lg, forced: true, url: forced.url, label: (LANG_NAMES[lg] || lg) + ' — passages en langue étrangère (internet)' });
+        var n = 0;
+        U.each(mine, function (x) {
+          if (x.forced || n >= 2 || seen[x.url]) return;
+          seen[x.url] = true; n++;
+          list.push({ lang: lg, forced: false, url: x.url, label: (LANG_NAMES[lg] || lg) + ' (internet' + (n > 1 ? ', version ' + n : '') + ')' });
+        });
+      });
+      self.extList = list;
+      if (self.extWant) self.autoExt(self.extWant);
+      if (self.tracksOpen) self.renderTracks();
+    });
+  };
+
+  // Active automatiquement la version voulue (« fre » ou « fre-forced »)
+  PlayerScreen.prototype.autoExt = function (want) {
+    var forced = /-forced$/.test(want), lg = want.replace(/-forced$/, '');
+    var list = this.extList || [], k;
+    for (k = 0; k < list.length; k++) if (list[k].lang === lg && list[k].forced === forced) return this.loadExt(k, true);
+    for (k = 0; k < list.length; k++) if (list[k].lang === lg) return this.loadExt(k, true);
+  };
+
+  PlayerScreen.prototype.loadExt = function (k, quiet) {
+    var self = this, x = (this.extList || [])[k];
+    if (!x) return;
+    if (!quiet) global.toast('Chargement des sous-titres…');
+    var token = this.extToken;
+    global.Net.text(x.url, function (err, text) {
+      if (token !== self.extToken) return;
+      var cues = err ? [] : parseSubs(text);
+      if (!cues.length) { if (!quiet) global.toast('Ces sous-titres ne se chargent pas : essaie une autre version'); return; }
+      self.setSubTrack(null);
+      self.extCues = cues;
+      self.extOn = k;
+      self.extIdx = 0;
+      self.showExtCues();
+      if (!quiet) global.toast('Sous-titres : ' + x.label);
+      if (self.tracksOpen) self.renderTracks();
+    });
+  };
+
+  PlayerScreen.prototype.showExtCues = function () {
+    var cues = this.extCues, t = this.video.currentTime - (this.subOffset || 0), out = [];
+    if (!cues) return;
+    for (var i = 0; i < cues.length; i++) {
+      if (cues[i].s > t) break;
+      if (cues[i].e > t) out.push(cues[i].text);
+    }
+    var txt = out.join('\n');
+    if (this.subBox.textContent !== txt) this.subBox.textContent = txt;
+    this.subBox.style.display = out.length ? 'block' : 'none';
+  };
+
+  // Taille, fond et position des sous-titres (Réglages, ou colonne « Affichage » du panneau)
+  var SUB_SIZES = [['s', 'Petite'], ['m', 'Normale'], ['l', 'Grande'], ['xl', 'Très grande']];
+  var SUB_BGS = [['none', 'Aucun'], ['light', 'Léger'], ['dark', 'Sombre']];
+  var SUB_POS = [['low', 'En bas'], ['high', 'Plus haut']];
+  function cycle(list, cur) { for (var i = 0; i < list.length; i++) if (list[i][0] === cur) return list[(i + 1) % list.length][0]; return list[0][0]; }
+  function nameOf(list, cur, def) { for (var i = 0; i < list.length; i++) if (list[i][0] === cur) return list[i][1]; return def; }
+  PlayerScreen.SUB_SIZES = SUB_SIZES; PlayerScreen.SUB_BGS = SUB_BGS; PlayerScreen.SUB_POS = SUB_POS;
+
+  PlayerScreen.prototype.applySubStyle = function () {
+    var st = global.Settings.get();
+    this.subBox.className = 'subtitles sub-size-' + (st.subSize || 'm') + ' sub-bg-' + (st.subBg || 'none') + ' sub-pos-' + (st.subPos || 'low');
+  };
+
+  PlayerScreen.prototype.styleItems = function () {
+    var st = global.Settings.get(), off = this.subOffset || 0;
+    var items = [
+      { style: 'size', label: 'Taille : ' + nameOf(SUB_SIZES, st.subSize || 'm', 'Normale') },
+      { style: 'bg', label: 'Fond : ' + nameOf(SUB_BGS, st.subBg || 'none', 'Aucun') },
+      { style: 'pos', label: 'Position : ' + nameOf(SUB_POS, st.subPos || 'low', 'En bas') }
+    ];
+    if (this.extCues) {
+      items.push({ style: 'later', label: 'Sous-titres trop tôt : retarder (' + (off > 0 ? '+' : '') + off.toFixed(1).replace('.', ',') + ' s)' });
+      items.push({ style: 'sooner', label: 'Sous-titres trop tard : avancer' });
+    }
+    return items;
+  };
+
+  PlayerScreen.prototype.pickStyle = function (it) {
+    var st = global.Settings.get();
+    if (it.style === 'size') global.Settings.set({ subSize: cycle(SUB_SIZES, st.subSize || 'm') });
+    else if (it.style === 'bg') global.Settings.set({ subBg: cycle(SUB_BGS, st.subBg || 'none') });
+    else if (it.style === 'pos') global.Settings.set({ subPos: cycle(SUB_POS, st.subPos || 'low') });
+    else if (it.style === 'later' || it.style === 'sooner') {
+      this.subOffset = Math.round(((this.subOffset || 0) + (it.style === 'later' ? 0.5 : -0.5)) * 10) / 10;
+      if (this.item.seriesRef) UserData.setTrackPrefs(this.item.seriesRef, { subOffset: this.subOffset });
+      this.showExtCues();
+    }
+    this.applySubStyle();
+  };
+
   // Rappelle les derniers choix (langue audio, sous-titres) sur chaque nouvelle vidéo.
   PlayerScreen.prototype.applyTrackPrefs = function () {
-    var st = global.Settings.get(), tr = this.tracks(), i;
+    var st = U.extend({}, global.Settings.get()), tr = this.tracks(), i;
+    var sp = this.item && this.item.seriesRef ? UserData.trackPrefs(this.item.seriesRef) : null;
+    if (sp) {
+      if (sp.audioLang !== undefined) st.audioLang = sp.audioLang;
+      if (sp.subLang !== undefined) st.subLang = sp.subLang;
+    }
     if (!this.prefsApplied.audio && st.audioLang && tr.audio.length > 1) {
       for (i = 0; i < tr.audio.length; i++) {
         if (tr.audio[i].lang === st.audioLang) { if (!tr.audio[i].on) this.setAudio(tr.audio[i].i); this.prefsApplied.audio = true; break; }
@@ -775,10 +1192,11 @@
 
   PlayerScreen.prototype.openTracks = function () {
     if (this.listOpen) this.closeList();
+    if (!this.isLive()) this.searchExt();
     var tr = this.tracks();
     this.tracksOpen = true;
-    this.tcol = tr.audio.length > 1 || !tr.subs.length ? 0 : 1;
-    this.trow = [0, 0];
+    this.tcol = tr.audio.length > 1 ? 0 : 1;
+    this.trow = [0, 0, 0];
     for (var i = 0; i < tr.audio.length; i++) if (tr.audio[i].on) this.trow[0] = i;
     for (var j = 0; j < tr.subs.length; j++) if (tr.subs[j].on) this.trow[1] = j + 1;
     this.el.classList.add('tracks-on');
@@ -813,25 +1231,42 @@
     var audio = tr.audio;
     if (audio.length < 2) audio = []; // une seule langue : rien à choisir
     column(0, 'Audio', audio, 'Une seule langue dans cette vidéo');
-    var subs = [{ i: -1, label: 'Désactivés', on: !this.subTrack }].concat(tr.subs);
-    column(1, 'Sous-titres', tr.subs.length ? subs : [], 'Aucun sous-titre dans cette vidéo');
+    var subs = [{ i: -1, label: 'Désactivés', on: !this.subTrack && !this.extCues }].concat(tr.subs);
+    if (!this.isLive()) {
+      if (this.extState === 'loading') subs.push({ none: true, label: 'Recherche sur internet…' });
+      else if (this.extState === 'done' && !(this.extList || []).length) subs.push({ none: true, label: 'Rien trouvé sur internet pour cette vidéo' });
+      else if (!this.extState && !global.Net.hasService) subs.push({ none: true, label: 'Recherche sur internet indisponible' });
+    }
+    column(1, 'Sous-titres', subs.length > 1 ? subs : [], 'Aucun sous-titre dans cette vidéo');
+    var styles = this.styleItems();
+    column(2, 'Affichage', styles, '');
     this.trackBox.appendChild(cols);
-    this.trackBox.appendChild(U.el('div', 'track-keys', '◀▶  Audio / Sous-titres     OK  Choisir     RETOUR  Fermer'));
-    this.trackData = { audio: audio, subs: tr.subs.length ? subs : [] };
+    this.trackBox.appendChild(U.el('div', 'track-keys', '◀▶  Changer de colonne     OK  Choisir     RETOUR  Fermer'));
+    this.trackData = { audio: audio, subs: subs.length > 1 ? subs : [], styles: styles };
   };
 
   PlayerScreen.prototype.pickTrack = function () {
     var d = this.trackData;
     if (this.tcol === 0) {
       var a = d.audio[this.trow[0]];
-      if (a && this.video.audioTracks && this.video.audioTracks.length > 1) { this.setAudio(a.i); global.toast('Audio : ' + a.label); }
+      if (a && this.video.audioTracks && this.video.audioTracks.length > 1) { this.setAudio(a.i); this.saveTrackPref({ audioLang: langCode(this.video.audioTracks[a.i].language) || '' }); global.toast('Audio : ' + a.label); }
+    } else if (this.tcol === 2) {
+      var stI = d.styles[this.trow[2]];
+      if (stI) this.pickStyle(stI);
     } else {
       var sItem = d.subs[this.trow[1]];
-      if (!sItem) return;
-      if (sItem.i < 0) { this.setSubTrack(null); global.Settings.set({ subLang: 'off' }); global.toast('Sous-titres désactivés'); }
+      if (!sItem || sItem.none) return;
+      if (sItem.ext !== undefined) {
+        var ex = this.extList[sItem.ext];
+        this.loadExt(sItem.ext);
+        if (this.item.seriesRef) UserData.setTrackPrefs(this.item.seriesRef, { extSub: ex.lang + (ex.forced ? '-forced' : ''), subLang: 'off' });
+        return;
+      }
+      if (this.item.seriesRef) UserData.setTrackPrefs(this.item.seriesRef, { extSub: '' });
+      if (sItem.i < 0) { this.setSubTrack(null); this.saveTrackPref({ subLang: 'off' }); global.toast('Sous-titres désactivés'); }
       else {
         this.setSubTrack(this.video.textTracks[sItem.i]);
-        global.Settings.set({ subLang: langCode(this.video.textTracks[sItem.i].language) || 'off' });
+        this.saveTrackPref({ subLang: langCode(this.video.textTracks[sItem.i].language) || 'off' });
         global.toast('Sous-titres : ' + sItem.label);
       }
     }
@@ -840,10 +1275,10 @@
 
   PlayerScreen.prototype.tracksKey = function (k) {
     var d = this.trackData || { audio: [], subs: [] };
-    var len = [d.audio.length, d.subs.length];
+    var len = [d.audio.length, d.subs.length, (d.styles || []).length];
     if (k === 'back' || k === 'green' || k === 'stop') return this.closeTracks();
-    if (k === 'left' && len[0]) this.tcol = 0;
-    else if (k === 'right' && len[1]) this.tcol = 1;
+    if (k === 'left') { var lc = this.tcol - 1; while (lc >= 0 && !len[lc]) lc--; if (lc >= 0) this.tcol = lc; }
+    else if (k === 'right') { var rc = this.tcol + 1; while (rc <= 2 && !len[rc]) rc++; if (rc <= 2) this.tcol = rc; }
     else if (k === 'up') this.trow[this.tcol] = Math.max(0, this.trow[this.tcol] - 1);
     else if (k === 'down') this.trow[this.tcol] = Math.min(Math.max(0, len[this.tcol] - 1), this.trow[this.tcol] + 1);
     else if (k === 'enter') return this.pickTrack();
@@ -859,6 +1294,7 @@
 
   PlayerScreen.prototype.destroy = function () {
     document.body.classList.remove('playing');
+    this.skipSegs = [];
     this.suspended = false;
     this.setSubTrack(null);
     this.saveProgress();

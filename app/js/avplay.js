@@ -43,6 +43,7 @@
     this._dur = NaN;
     this._curText = null;
     this.paused = true;
+    this.seeking = false;
     this.preload = 'auto';
     this.error = null;
     this.audioTracks = trackList();

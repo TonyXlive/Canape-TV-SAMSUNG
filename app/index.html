@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Canapé TV</title>
-  <link rel="stylesheet" href="css/style.css">
+  <link id="css-local" rel="stylesheet" href="css/style.css">
 </head>
 <body>
   <div id="app"></div>
@@ -23,13 +23,121 @@
 
   <!-- lecteur vidéo intégré des TV Samsung (présent seulement sur la TV) -->
   <script src="$WEBAPIS/webapis/webapis.js"></script>
-  <script src="js/util.js"></script>
-  <script src="js/tizen.js"></script>
-  <script src="js/avplay.js"></script>
-  <script src="js/sources.js"></script>
-  <script src="js/ui.js"></script>
-  <script src="js/screens.js"></script>
-  <script src="js/player.js"></script>
-  <script src="js/main.js"></script>
+  <script src="js/build.js"></script>
+  <script>
+  /* Chargeur de Canapé TV (Samsung).
+     Démarre la version installée, ou une version plus récente publiée sur GitHub et gardée sur la TV :
+     l'appli se met à jour toute seule, sans réinstallation (donc sans ressaisir les playlists).
+     Si une version téléchargée ne démarre pas, on revient à la version installée. */
+  (function (global) {
+    'use strict';
+    var REPO = 'TonyXlive/Canape-TV-SAMSUNG', BRANCH = 'main';
+    var API = global.CANAPE_UPDATE_API || ('https://api.github.com/repos/' + REPO + '/commits/' + BRANCH);
+    var RAW = global.CANAPE_UPDATE_RAW || 'https://raw.githubusercontent.com/' + REPO + '/';
+    var LOCAL = +global.CANAPE_BUILD || 0;
+    var FILES = global.CANAPE_FILES || [];
+
+    function get(k) { try { return global.localStorage.getItem(k); } catch (e) { return null; } }
+    function set(k, v) { try { global.localStorage.setItem(k, v); return true; } catch (e) { return false; } }
+    function del(k) { try { global.localStorage.removeItem(k); } catch (e) { /* rien */ } }
+
+    function xhr(url, cb) {
+      var x = new XMLHttpRequest(), done = false;
+      function end(err, text) { if (!done) { done = true; cb(err, text); } }
+      try { x.open('GET', url, true); } catch (e) { return end(e); }
+      x.timeout = 15000;
+      x.onload = function () { if (x.status === 200) end(null, x.responseText); else end(new Error('HTTP ' + x.status)); };
+      x.onerror = x.ontimeout = function () { end(new Error('réseau')); };
+      x.send();
+    }
+
+    // ------------------------------------------------ version gardée sur la TV ?
+    var code = null;
+    try { code = JSON.parse(get('canape.code') || 'null'); } catch (e) { code = null; }
+    var bad = get('canape.codeBad');
+    var useRemote = code && code.build > LOCAL && String(code.build) !== bad && code.js && code.files;
+
+    function inline(text) {
+      var s = document.createElement('script');
+      s.text = text;
+      document.body.appendChild(s);
+    }
+
+    if (useRemote) {
+      global.CANAPE_BUILD = code.build;
+      global.CANAPE_CODE = { from: 'github', build: code.build };
+      var st = document.createElement('style');
+      st.textContent = String(code.css || '').replace(/url\((['"]?)fonts\//g, 'url($1css/fonts/');
+      document.head.appendChild(st);
+      var old = document.getElementById('css-local');
+      if (old) old.parentNode.removeChild(old);
+      try {
+        for (var i = 0; i < code.files.length; i++) inline(code.js[code.files[i]] || '');
+      } catch (e) { set('canape.codeBad', String(code.build)); }
+      // garde-fou : si cette version ne démarre pas, retour à la version installée
+      setTimeout(function () {
+        if (global.CANAPE_STARTED) return;
+        set('canape.codeBad', String(code.build));
+        global.location.reload();
+      }, global.CANAPE_START_TIMEOUT || 25000);
+    } else {
+      for (var j = 0; j < FILES.length; j++) {
+        var s = document.createElement('script');
+        s.src = 'js/' + FILES[j] + '.js';
+        s.async = false; // dans l'ordre
+        document.body.appendChild(s);
+      }
+    }
+
+    // ------------------------------------------------ recherche d'une version plus récente sur GitHub
+    var Update = {
+      running: false,
+      // cb(true) quand une version plus récente est prête (elle servira au prochain démarrage)
+      check: function (cb) {
+        cb = cb || function () {};
+        var last = +(get('canape.codeChecked') || 0);
+        if (Update.running || Date.now() - last < (global.CANAPE_UPDATE_EVERY || 30 * 60 * 1000)) return cb(false);
+        Update.running = true;
+        set('canape.codeChecked', String(Date.now()));
+        function stop(ok) { Update.running = false; cb(ok); }
+        xhr(API, function (err, text) {
+          var sha = null;
+          try { sha = JSON.parse(text).sha; } catch (e) { sha = null; }
+          if (err || !sha) return stop(false);
+          var base = RAW + sha + '/app/';
+          xhr(base + 'version.json', function (e2, t2) {
+            var v = null;
+            try { v = JSON.parse(t2); } catch (e) { v = null; }
+            var running = +global.CANAPE_BUILD || 0;
+            if (e2 || !v || !(+v.build > running) || String(v.build) === get('canape.codeBad') || !v.files || !v.files.length) return stop(false);
+            var out = { build: +v.build, sha: sha, files: v.files, js: {}, css: '' }, n = 0;
+            function next() {
+              if (n >= v.files.length) {
+                return xhr(base + 'css/style.css', function (e4, css) {
+                  if (e4) return stop(false);
+                  out.css = css;
+                  out.js['build'] = 'window.CANAPE_BUILD = ' + out.build + ';';
+                  del('canape.code');
+                  stop(set('canape.code', JSON.stringify(out)));
+                });
+              }
+              var name = v.files[n++];
+              if (name === 'build') return next();
+              xhr(base + 'js/' + name + '.js', function (e3, js) {
+                if (e3) return stop(false);
+                out.js[name] = js;
+                next();
+              });
+            }
+            next();
+          });
+        });
+      }
+    };
+    global.CanapeUpdate = Update;
+    // première recherche peu après le démarrage
+    setTimeout(function () { Update.check(); }, global.CANAPE_UPDATE_DELAY || 20000);
+  })(window);
+  </script>
 </body>
 </html>

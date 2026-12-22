@@ -312,6 +312,98 @@ function devmodeExtend(cb) {
   });
 }
 
+
+// ---------------------------------------------------------------- animés (AniList) et sous-titres trouvés sur internet
+// (mêmes réponses que le service de la TV LG : /anilist et /subs/search)
+var ANILIST = ENV.CANAPE_ANILIST || 'https://graphql.anilist.co';
+var CINEMETA = ENV.CANAPE_CINEMETA || 'https://v3-cinemeta.strem.io';
+var OPENSUBS = ENV.CANAPE_OPENSUBS || 'https://opensubtitles-v3.strem.io';
+var subsCache = {};
+
+function norm(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/^ +| +$/g, ''); }
+
+function getJson(url, cb) {
+  fetchText(url, null, function (err, status, body) {
+    if (err) return cb(err);
+    if (status >= 400) return cb(new Error('Erreur ' + status));
+    var d;
+    try { d = JSON.parse(body); } catch (e) { return cb(new Error('Réponse illisible')); }
+    cb(null, d);
+  });
+}
+
+function postJson(target, body, cb) {
+  var parsed;
+  try { parsed = urlLib.parse(target); } catch (e) { return cb(e); }
+  var lib = parsed.protocol === 'https:' ? https : http;
+  var data = new Buffer(body, 'utf8');
+  var opts = {
+    protocol: parsed.protocol, hostname: parsed.hostname, port: parsed.port, path: parsed.path, method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'Content-Length': data.length, 'User-Agent': DEFAULT_UA },
+    rejectUnauthorized: false
+  };
+  if (parsed.protocol === 'https:') opts.servername = parsed.hostname;
+  var done = false;
+  function end(err, d) { if (!done) { done = true; cb(err, d); } }
+  var req = lib.request(opts, function (res) {
+    var decoder = new StringDecoder('utf8'), text = '';
+    res.on('data', function (c) { text += decoder.write(c); });
+    res.on('end', function () {
+      text += decoder.end();
+      var d;
+      try { d = JSON.parse(text); } catch (e) { return end(new Error('Réponse illisible')); }
+      end(null, d);
+    });
+    res.on('error', function (e) { end(e); });
+  });
+  req.setTimeout(20000, function () { req.abort(); });
+  req.on('error', function (e) { end(e); });
+  req.end(data);
+}
+
+function findImdb(type, name, year, cb) {
+  var key = type + ':' + norm(name) + ':' + (year || '');
+  var hit = subsCache[key];
+  if (hit && Date.now() - hit.at < 24 * 3600 * 1000) return cb(null, hit.id);
+  getJson(CINEMETA + '/catalog/' + type + '/top/search=' + encodeURIComponent(name) + '.json', function (err, d) {
+    if (err) return cb(err);
+    var metas = (d && d.metas) || [], nq = norm(name), best = null, bestScore = -1;
+    for (var i = 0; i < metas.length && i < 15; i++) {
+      var m = metas[i], nn = norm(m.name), score = 0;
+      if (!m.imdb_id && !/^tt\d+/.test(m.id || '')) continue;
+      if (nn === nq) score += 10; else if (nn.indexOf(nq) === 0 || nq.indexOf(nn) === 0) score += 4; else continue;
+      var y = parseInt(m.releaseInfo || m.year || '', 10);
+      if (year && y && Math.abs(y - year) <= 1) score += 5;
+      score -= i * 0.1;
+      if (score > bestScore) { bestScore = score; best = m; }
+    }
+    var id = best ? (best.imdb_id || best.id) : null;
+    subsCache[key] = { at: Date.now(), id: id };
+    cb(null, id);
+  });
+}
+
+function findSubs(q, cb) {
+  var type = q.type === 'movie' ? 'movie' : 'series';
+  findImdb(type, q.name, +q.year || 0, function (err, id) {
+    if (err) return cb({ ok: false, error: err.message, list: [] });
+    if (!id) return cb({ ok: true, imdb: null, list: [] });
+    var vid = type === 'series' ? id + ':' + (+q.season || 1) + ':' + (+q.episode || 1) : id;
+    getJson(OPENSUBS + '/subtitles/' + type + '/' + vid + '.json', function (err2, d) {
+      if (err2) return cb({ ok: false, error: err2.message, list: [] });
+      var want = String(q.langs || 'fre,eng').split(','), list = [];
+      var subs = (d && d.subtitles) || [];
+      for (var i = 0; i < subs.length; i++) {
+        var sub = subs[i];
+        if (want.indexOf(sub.lang) === -1 || !sub.url) continue;
+        var file = sub.subtitleFileName || '';
+        list.push({ lang: sub.lang, url: sub.url, file: file, forced: /forced|forc[ée]s?\b|foreign/i.test(file), hi: /[-.]hi[-.]|sdh/i.test(file) });
+      }
+      cb({ ok: true, imdb: id, list: list });
+    });
+  });
+}
+
 // ---------------------------------------------------------------- fonctions communes (HTTP local et webOS)
 
 // reply(code, objet)
@@ -321,6 +413,20 @@ function api(path, q, reply) {
 
   if (path === '/devmode/status') return devmodeStatus(function (st) { reply(200, st); });
   if (path === '/devmode/extend') return devmodeExtend(function (r) { reply(200, r); });
+
+  if (path === '/anilist') {
+    var vars = {};
+    try { vars = q.vars ? JSON.parse(q.vars) : {}; } catch (e) { vars = {}; }
+    return postJson(ANILIST, JSON.stringify({ query: q.query || '', variables: vars }), function (err, d) {
+      if (err) return reply(502, { error: err.message });
+      reply(200, d);
+    });
+  }
+  if (path === '/subs/search') return findSubs(q, function (r) { reply(200, r); });
+  // Sur Samsung, pas de sauvegarde ni d'écran d'accueil maison : réponses neutres
+  if (path === '/backup/load') return reply(200, { found: false });
+  if (path === '/backup/save' || path === '/home/save') return reply(200, { ok: true });
+  if (path === '/sync/config') return reply(200, { cfg: null });
 
   if (path === '/epg/load') {
     if (!q.url) return reply(400, { error: 'url manquante' });

@@ -1,4 +1,4 @@
-/* Canapé TV — outils communs (ES5 : compatible avec les TV Samsung de 2017). */
+/* Canapé TV — outils communs (ES5 : compatible avec les TV LG webOS 3 de 2016, Chromium 38). */
 (function (global) {
   'use strict';
 
@@ -142,15 +142,16 @@
       finished = true;
       cb(err, text, status);
     }
-    try { x.open('GET', url, true); } catch (e) { return finish(e); }
+    try { x.open(opts.body ? 'POST' : 'GET', url, true); } catch (e) { return finish(e); }
     x.timeout = opts.timeout || 45000;
+    if (opts.body) try { x.setRequestHeader('Content-Type', opts.type || 'application/json'); } catch (e1) { /* rien */ }
     x.onload = function () {
       if (x.status >= 200 && x.status < 300) finish(null, x.responseText, x.status);
       else finish(new Error('Erreur ' + x.status), x.responseText, x.status);
     };
     x.onerror = function () { finish(new Error('Connexion impossible')); };
     x.ontimeout = function () { finish(new Error('Délai dépassé')); };
-    x.send();
+    x.send(opts.body || null);
     return x;
   };
 
@@ -165,7 +166,7 @@
 
   // ------------------------------------------------------------ touches de la télécommande
 
-  // Codes des touches : RETOUR = 10009 sur Samsung (461 chez LG, gardé pour la souris et les tests).
+  // Codes des touches de la télécommande LG (webOS). RETOUR = 461 chez LG (10009 chez Samsung, gardé par sécurité).
   U.KEY = {
     LEFT: 37, UP: 38, RIGHT: 39, DOWN: 40, ENTER: 13,
     BACK: 461, BACK_SAMSUNG: 10009, BACKSPACE: 8, ESC: 27,

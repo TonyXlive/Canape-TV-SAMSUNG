@@ -1,4 +1,4 @@
-/* Canapé TV (Samsung Tizen) — briques d'interface : pile d'écrans, pointeur Magic Remote, rangées façon plateforme de streaming, fenêtres, PIN. */
+/* Canapé TV (LG webOS) — briques d'interface : pile d'écrans, pointeur Magic Remote, rangées façon plateforme de streaming, fenêtres, PIN. */
 (function (global) {
   'use strict';
   var U = global.U;
@@ -13,6 +13,7 @@
     rem: function () { return parseFloat(global.getComputedStyle(document.documentElement).fontSize) || 16; },
 
     push: function (screen) {
+      if (global.Preview && global.Preview.cur && global.Preview.cur.owner !== screen) global.Preview.stop();
       var top = App.top();
       if (top && top.onHide) top.onHide();
       if (top) top.el.style.display = 'none';
@@ -22,6 +23,7 @@
     },
 
     pop: function () {
+      if (global.Preview) global.Preview.stop();
       var s = App.stack.pop();
       if (s) {
         if (s.onHide) s.onHide();
@@ -156,12 +158,12 @@
   // =============================================================== message éphémère
 
   var toastTimer = null;
-  function toast(msg, ms) {
+  function toast(msg) {
     var t = U.$('#toast');
     t.textContent = msg;
     t.className = 'toast show';
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.className = 'toast'; }, ms || 2600);
+    toastTimer = setTimeout(function () { t.className = 'toast'; }, 2600);
   }
 
   // =============================================================== fenêtre de choix
@@ -307,6 +309,9 @@
     } else {
       t.appendChild(U.el('div', 'tile-title', item.name));
       if (item.resumeLabel) art.appendChild(U.el('div', 'tile-resume', item.resumeLabel));
+      // top 10 : le rang en grand, comme sur Netflix
+      if (item.topRank) { t.className += ' has-rank'; t.appendChild(U.el('div', 'tile-rank', String(item.topRank))); }
+      if (item.kind === 'saga') art.appendChild(U.el('div', 'tile-saga', 'SAGA'));
       if (item.progress) {
         var pp = U.el('div', 'tile-progress');
         var pf = U.el('div', 'tile-progress-fill');
@@ -424,6 +429,10 @@
       var title = U.el('div', 'row-title');
       title.appendChild(U.el('span', '', row.title));
       title.appendChild(U.el('span', 'row-count', row.items.length > 1 ? row.items.length + '' : ''));
+      if (this.h.onTitle && row.items.length > 6) {
+        title.appendChild(U.el('span', 'row-more', 'Tout voir ›'));
+        (function (self, r) { U.pointer(title, null, function () { self.h.onTitle(r); }); })(this, row);
+      }
       el.appendChild(title);
       var track = U.el('div', 'track');
       track.style.height = (TILE[row.type].h + TILE[row.type].cap) + 'rem';
@@ -599,6 +608,8 @@
   global.Dialog = Dialog;
   global.PinDialog = PinDialog;
   global.Rows = Rows;
+  global.TILE = TILE;
+  global.fillNow = fillNow;
   global.VList = VList;
   global.buildTile = buildTile;
 })(window);

@@ -1,15 +1,21 @@
-# Canapé TV
+# Canapé TV (Samsung)
 
-Lecteur IPTV pour TV Samsung (2017 et plus récentes), avec une interface façon plateforme de streaming :
-grande bannière, rangées par catégorie, TV en direct, films, séries, favoris et reprise de lecture.
+Lecteur IPTV pour TV Samsung (2017 et plus récentes) : **la même appli que sur la TV LG** (version 2.0), avec le
+lecteur vidéo intégré de la TV Samsung pour un son correct (5.1 / Dolby).
 
-Il lit les playlists **M3U** et les comptes **Xtream Codes** fournis par ton abonnement IPTV.
-Il ne contient aucune chaîne : il faut une playlist à laquelle tu as légalement accès.
+Il lit les playlists **M3U** et les comptes **Xtream Codes**. Il ne contient aucune chaîne.
 
-**Nouveau dans la version 1.1** (les améliorations de la version LG) : barre de commandes dans le lecteur,
-épisode précédent / suivant, carte « Épisode suivant » pendant le générique, rangée « À reprendre » pour les séries,
-épisodes vus marqués « ✓ Vu », miniatures des épisodes, audio et sous-titres (bouton VERT), pause automatique
-quand tu quittes l'appli avec le bouton Accueil, recherche sans se soucier des accents.
+**Ce qu'on retrouve de la version LG** : nouvelle interface façon Netflix avec grande affiche, guide TV en grille,
+« Tout voir », profils « Qui regarde ? » (dont profil enfant avec code), reprise par série, nouveaux épisodes,
+« ✓ Vu », sous-titres trouvés sur internet, passer le générique (animés), carte « Épisode suivant », minuterie
+de mise en veille, « Tu regardes toujours ? », En vedette / Top 10, recommandations, bandes-annonces,
+« Demande à Canapé » (quand la synchronisation est réglée), bilan de l'année.
+
+**Pas sur Samsung** : la prolongation du mode développeur (inutile chez Samsung) et l'écran d'accueil maison LG.
+
+**Mises à jour automatiques** : l'appli installée regarde sur ce dépôt GitHub s'il y a une version plus récente
+et se met à jour toute seule (au démarrage suivant ou au retour sur l'appli), sans réinstallation et sans
+ressaisir la playlist. Si une nouvelle version ne démarre pas, elle revient d'elle-même à la version installée.
 
 ---
 

@@ -15,6 +15,19 @@
 
   var Platform = {
     isTizen: !!global.tizen,
+    isTouch: false,
+    isNative: false,
+
+    // Bande-annonce qui refuse d'être lue dans l'appli : on ouvre l'appli YouTube de la TV.
+    openYouTube: function (id) {
+      try {
+        var ctl = new global.tizen.ApplicationControl('http://tizen.org/appcontrol/operation/view', null, null, null,
+          [new global.tizen.ApplicationControlData('PAYLOAD', ['{"values": "v=' + id + '"}'])]);
+        global.tizen.application.launchAppControl(ctl, '111299001912', function () {}, function () {
+          global.toast('Impossible d\'ouvrir YouTube');
+        });
+      } catch (e) { global.toast('Impossible d\'ouvrir YouTube'); }
+    },
 
     // Ferme l'appli et revient à l'écran de la TV.
     exit: function () {
@@ -66,6 +79,20 @@
       );
     } catch (e) { /* pas d'API : l'appli passera en mode direct */ }
   }
+
+  // ------------------------------------------------------------ mises à jour automatiques (voir index.html)
+  // Au retour sur l'appli (elle reste souvent en veille), on regarde s'il y a une version plus récente sur GitHub.
+  global.CANAPE_NO_REMOTE = true; // la vérification de la version LG ne sert pas ici
+  Platform.onVisibility(function (visible) {
+    if (!visible || !global.CanapeUpdate) return;
+    global.CanapeUpdate.check(function (newer) {
+      if (!newer) return;
+      var top = global.App && global.App.top();
+      if (top && global.Player && top instanceof global.Player.Screen) return; // pas pendant une vidéo
+      if (global.Backup) try { global.Backup.save(); } catch (e) { /* rien */ }
+      setTimeout(function () { global.location.reload(); }, 300);
+    });
+  });
 
   global.Luna = Luna;
   global.Platform = Platform;
