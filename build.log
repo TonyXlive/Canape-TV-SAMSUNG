@@ -1,0 +1,63 @@
+== 1. Outils Samsung (Tizen Studio, ligne de commande)
+Tizen Studio 6.1 téléchargé
+[100%] =>  
+Installation has been completed!
+Thank you for using Installer
+Tizen CLI 2.5.25
+== 2. Certificat d'auteur
+No path option. Will be generated on '/home/runner/tizen-studio-data/keystore/author'.
+Working path: /home/runner/tizen-studio-data/keystore/author
+Generating a certificate with
+  File name = canapetv
+  Container Password = *******************
+  Alias = canapetv
+  Key Password = *******************
+  Country = FR
+  State = Rhone Alpes
+  City = Lyon
+  Name = Anthony Parra
+  Organization = Canape TV
+  Internal Certificates Directory = /home/runner/tizen-studio/tools/certificate-generator
+'canapetv' has been generated in '/home/runner/tizen-studio-data/keystore/author'.
+Nouveau certificat créé pour cette fabrication
+total 12
+drwxr-xr-x 2 runner runner 4096 Dec 23 09:35 .
+drwxr-xr-x 3 runner runner 4096 Dec 23 09:35 ..
+-rw-r--r-- 1 runner runner 2869 Dec 23 09:35 canapetv.p12
+== 3. Profil de signature
+Loaded in '/home/runner/tizen-studio-data/profile/profiles.xml'.
+author path: /home/runner/tizen-studio-data/keystore/author/canapetv.p12
+author password: *******************
+distributor1 path: /home/runner/tizen-studio/tools/certificate-generator/certificates/distributor/tizen-distributor-signer.p12
+distributor1 password: *************************
+distributor1 CA path: /home/runner/tizen-studio/tools/certificate-generator/certificates/distributor/tizen-distributor-ca.cer
+
+Wrote to '/home/runner/tizen-studio-data/profile/profiles.xml'.
+Succeed to add 'canape' profile.
+If want to sign by this, add the file of security profiles in CLI configuration
+  like 'tizen cli-config "profiles.path=/home/runner/tizen-studio-data/profile/profiles.xml"'.
+Setting configuration is succeeded....
+
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<profiles active="canape" version="3.1">
+<profile name="canape">
+<profileitem ca="" distributor="0" key="/home/runner/tizen-studio-data/keystore/author/canapetv.p12" password="***" rootca=""/>
+<profileitem ca="/home/runner/tizen-studio/tools/certificate-generator/certificates/distributor/tizen-distributor-ca.cer" distributor="1" key="/home/runner/tizen-studio/tools/certificate-generator/certificates/distributor/tizen-distributor-signer.p12" password="***" rootca=""/>
+<profileitem ca="" distributor="2" key="" password="***" rootca=""/>
+</profile>
+</profiles>
+== 4. Paquet
+Author certficate: /home/runner/tizen-studio-data/keystore/author/canapetv.p12
+Distributor1 certificate : /home/runner/tizen-studio/tools/certificate-generator/certificates/distributor/tizen-distributor-signer.p12
+Excludes File Pattern: {.manifest.tmp, .delta.lst}
+Ignore File: /home/runner/work/Canape-TV-SAMSUNG/Canape-TV-SAMSUNG/build/wgt/.manifest.tmp
+Package File Location: /home/runner/work/Canape-TV-SAMSUNG/Canape-TV-SAMSUNG/dist/Canapé TV.wgt
+     6523  2026-12-23 09:35   app/index.html
+     9667  2026-12-23 09:35   author-signature.xml
+     1621  2026-12-23 09:35   config.xml
+     9663  2026-12-23 09:35   signature1.xml
+== Terminé : dist/CanapeTV.wgt (208 Ko)
+== 5. Publication de v2.1.0
+release not found
+https://github.com/TonyXlive/Canape-TV-SAMSUNG/releases/tag/v2.1.0
+Release v2.1.0 publiée
