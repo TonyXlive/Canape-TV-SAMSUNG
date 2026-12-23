@@ -105,7 +105,11 @@
       Net.text(target, function (err, text, status) {
         if (err) return cb(err, null, status);
         var data;
-        try { data = JSON.parse(text); } catch (e) { return cb(new Error('Réponse illisible'), null, status); }
+        try { data = JSON.parse(text); } catch (e) {
+          var bad = new Error('Réponse illisible');
+          bad.empty = !String(text || '').trim();
+          return cb(bad, null, status);
+        }
         cb(null, data, status);
       });
     },
@@ -358,13 +362,20 @@
         ['get_vod_categories', 'vodCats'], ['get_vod_streams', 'vod'],
         ['get_series_categories', 'seriesCats'], ['get_series', 'series']
       ];
-      var data = {};
-      var i = 0;
+      var data = {}, failed = {}, lastErr = null;
+      var i = 0, again = false;
       (function next() {
         if (i >= steps.length) return build();
         var st = steps[i++];
         progress('Chargement ' + ({ live: 'des chaînes', vod: 'des films', series: 'des séries' }[st[1]] || 'des catégories') + '…');
         Net.json(xtreamApi(p, 'action=' + st[0]), function (e, d) {
+          if (e && e.empty) e = null; // réponse vide : le fournisseur n'a rien dans cette rubrique
+          if (e && !again) { // le serveur a eu un raté : on redemande une fois
+            again = true; i--;
+            return setTimeout(next, 1500);
+          }
+          again = false;
+          if (e) { failed[st[1]] = true; lastErr = e; }
           data[st[1]] = (!e && d && d.length !== undefined) ? d : [];
           next();
         });
@@ -377,6 +388,13 @@
       }
 
       function build() {
+        // Sans ses catégories, une liste ne peut pas être filtrée (adultes, profil enfant) : on ne l'affiche pas.
+        U.each([['liveCats', 'live', 'les chaînes'], ['vodCats', 'vod', 'les films'], ['seriesCats', 'series', 'les séries']], function (g) {
+          if (!failed[g[0]] && !failed[g[1]]) return;
+          data[g[1]] = [];
+          (lib.missing = lib.missing || []).push(g[2]);
+        });
+        if (lib.missing && !data.live.length && !data.vod.length && !data.series.length) return cb(lastErr);
         var lc = catMap(data.liveCats), vc = catMap(data.vodCats), sc = catMap(data.seriesCats);
         U.each(data.live, function (s, idx) {
           lib.live.push({
@@ -569,7 +587,7 @@
   }
 
   function signature(profile) {
-    return JSON.stringify(['v1', profile.type, profile.url || '', profile.server || '', profile.user || '', profile.pass || '', Settings.get().streamFormat]);
+    return JSON.stringify(['v1', profile.type, profile.url || '', profile.server || '', profile.username || '', profile.password || '', Settings.get().streamFormat]);
   }
 
   // copie « propre » à garder (sans les calculs faits pendant l'utilisation)
@@ -610,7 +628,12 @@
       Library.fromCache = false;
       fetchLib(profile, progress, function (err, lib) {
         if (err) return cb(err);
-        LibCache.put(key, { sig: sig, at: Date.now(), lib: cacheable(lib) });
+        // liste incomplète : elle ne remplace pas une bonne copie, et sera redemandée au prochain lancement
+        if (lib.missing) {
+          global.toast('Le serveur n\'a pas envoyé ' + lib.missing.join(' ni ') + ' : recharge la playlist plus tard');
+          var part = cacheable(lib);
+          LibCache.get(key, function (c) { if (!c || c.sig !== sig) LibCache.put(key, { sig: sig, at: 0, lib: part }); });
+        } else LibCache.put(key, { sig: sig, at: Date.now(), lib: cacheable(lib) });
         finish(null, lib);
       });
 
@@ -637,7 +660,8 @@
         if (top && top.video) return Library.refreshLater(profile);
         if (Library.profile !== profile) return;
         fetchLib(profile, function () {}, function (err, lib) {
-          if (err || Library.profile !== profile) return;
+          // liste incomplète : la copie déjà gardée reste meilleure
+          if (err || lib.missing || Library.profile !== profile) return;
           LibCache.put('lib:' + profile.id, { sig: signature(profile), at: Date.now(), lib: cacheable(lib) });
         });
       }, 20000);
@@ -752,13 +776,29 @@
       Epg.cache = {};
       Epg.ready = false;
       if (!d || !d.epgUrl || !Net.hasService) return;
+      Epg.tries = 0;
+      Epg.load(d.epgUrl);
+    },
+
+    // Au retour sur l'appli : la TV la garde parfois ouverte des jours, et le guide n'a que 36 h d'avance.
+    refresh: function () {
+      var d = Library.data;
+      if (!d || !d.epgUrl || !Net.hasService || Date.now() - (Epg.loadedAt || 0) < 6 * 3600000) return;
+      Epg.tries = 0;
+      Epg.load(d.epgUrl);
+    },
+
+    load: function (url) {
       var token = Epg.token = {};
-      Net.api('/epg/load', { url: d.epgUrl }, function () {
+      Epg.loadedAt = Date.now();
+      Net.api('/epg/load', { url: url }, function () {
         (function poll() {
           if (token !== Epg.token) return;
           Net.api('/epg/status', {}, function (err, st) {
             if (!err && st && st.state === 'ready') { Epg.ready = true; Epg.cache = {}; if (Epg.onReady) Epg.onReady(); return; }
-            if (!err && st && st.state === 'loading') setTimeout(poll, 3000);
+            if (!err && st && st.state === 'loading') return setTimeout(poll, 3000);
+            // échec : nouvel essai après 1, 2 puis 3 minutes
+            if (++Epg.tries <= 3) setTimeout(function () { if (token === Epg.token) Epg.load(url); }, (global.CANAPE_EPG_RETRY || 60000) * Epg.tries);
           });
         })();
       });
@@ -1197,7 +1237,7 @@
   // ---------------------------------------------------------------- sauvegarde (playlists, listes, progression…)
   // Une copie est gardée sur la TV (et récupérée par le script de mise à jour de l'ordinateur) :
   // si le mode développeur expire et que l'appli est réinstallée, tout revient tout seul.
-  var NOT_SAVED = /^canape\.(skip\.|devmode|backupAt|newEpsCheck)/;
+  var NOT_SAVED = /^canape\.(skip\.|devmode|backupAt|newEpsCheck|code)/;
   var Backup = {
     last: '',
     collect: function () {

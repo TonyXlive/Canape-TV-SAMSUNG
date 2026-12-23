@@ -1602,7 +1602,7 @@
       }
     }
     item('Guide des programmes', global.Epg.ready ? 'Chargé' : (Library.data && Library.data.epgUrl ? (global.Net.hasService ? 'En cours de chargement' : 'Indisponible sans le service') : 'Aucune adresse'), function () {});
-    item('Version', 'Canapé TV 1.0 pour LG', function () {});
+    item('Version', 'Canapé TV 2.1 pour Samsung · ' + String(global.CANAPE_BUILD || '').replace(/^(\d{4})(\d\d)(\d\d).*$/, '$3/$2/$1'), function () {});
 
     this.vlist = new global.VList(items, null, this.list);
     this.vlist.onMove = function () { self.keepIndex = self.vlist.i; };

@@ -92,7 +92,7 @@
       Main.pendingLaunch = Main.readLaunchParams();
       global.Platform.onVisibility(function (visible) {
         // La TV garde souvent l'appli en veille au lieu de la relancer : on prolonge aussi au retour
-        if (visible) { Main.renewDevMode(); Main.syncNow(); Main.checkUpdate(); }
+        if (visible) { Main.renewDevMode(); Main.syncNow(); Main.checkUpdate(); global.Epg.refresh(); }
         else {
           Main.syncNow();
           if (global.Backup) global.Backup.save();
@@ -240,6 +240,7 @@
         try { global.UserData.settleAll(function (it) { return global.Skip && global.Skip.isAnime(it); }); } catch (e) { /* rien */ }
         App.reset(new global.Screens.Browse());
         Main.checkNewEpisodes();
+        Main.warnExpiry();
       Main.startExtras();
       // les plus regardés en ce moment (rangées « en vedette »)
       if (global.Featured) setTimeout(function () {
@@ -252,6 +253,20 @@
         setTimeout(function () { if (global.HomeFeed) global.HomeFeed.push(); }, 2500);
         if (Main.pendingLaunch && Main.pendingLaunch.open) { var pl = Main.pendingLaunch; Main.pendingLaunch = null; Main.handleLaunch(pl); }
       })();
+    },
+
+    // Abonnement bientôt terminé : un message par jour, pendant la dernière semaine
+    warnExpiry: function () {
+      var acc = global.Library.data && global.Library.data.account;
+      if (!acc || !acc.expires) return;
+      var left = acc.expires - Date.now(), today = U.dayMonth(Date.now());
+      if (left > 7 * 86400000 || U.store.get('expiryWarned', '') === today) return;
+      U.store.set('expiryWarned', today);
+      var days = Math.ceil(left / 86400000);
+      setTimeout(function () {
+        global.toast(left <= 0 ? 'Ton abonnement IPTV a expiré le ' + U.dayMonth(acc.expires)
+          : 'Ton abonnement IPTV se termine ' + (days <= 1 ? 'demain au plus tard' : 'dans ' + days + ' jours') + ' (' + U.dayMonth(acc.expires) + ')');
+      }, 1500);
     },
 
     // Synchronisation avec le téléphone et le site (si elle est réglée)

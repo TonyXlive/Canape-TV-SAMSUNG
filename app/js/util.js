@@ -60,6 +60,12 @@
     return U.pad(d.getHours()) + ':' + U.pad(d.getMinutes());
   };
 
+  // 23/12/2026
+  U.dayMonth = function (ms) {
+    var d = new Date(ms);
+    return U.pad(d.getDate()) + '/' + U.pad(d.getMonth() + 1) + '/' + d.getFullYear();
+  };
+
   U.duration = function (sec) {
     sec = Math.max(0, Math.floor(sec || 0));
     var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;

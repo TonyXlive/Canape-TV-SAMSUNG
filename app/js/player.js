@@ -66,7 +66,7 @@
 
     var v = this.video;
     v.addEventListener('waiting', function () { self.loading(true); });
-    v.addEventListener('playing', function () { self.loading(false); self.errorBox.style.display = 'none'; self.retried = false; self.applyStart(); });
+    v.addEventListener('playing', function () { self.loading(false); self.errorBox.style.display = 'none'; self.retried = false; self.livePlayingAt = Date.now(); self.applyStart(); });
     v.addEventListener('canplay', function () { self.loading(false); });
     v.addEventListener('timeupdate', function () { self.onTime(); });
     v.addEventListener('loadedmetadata', function () { self.applyStart(); self.applyTrackPrefs(); });
@@ -129,6 +129,9 @@
     this.subOffset = 0;
     this.troubleAt = null;
     this.recoverN = 0;
+    clearTimeout(this.liveTimer);
+    this.liveTries = 0;
+    this.livePlayingAt = 0;
     this.prefsApplied = { audio: false, sub: false };
     this.nextDismissed = false;
     this.hideNextCard();
@@ -154,9 +157,11 @@
   PlayerScreen.prototype.playUrl = function (url) {
     var v = this.video;
     this.currentUrl = url;
+    this.switching = true;
     try { v.pause(); } catch (e) { /* rien */ }
     v.src = url;
     try { v.load(); } catch (e) { /* rien */ }
+    this.switching = false;
     var p = v.play();
     if (p && p.then) p.then(null, function () { /* la lecture démarrera quand le flux sera prêt */ });
   };
@@ -168,9 +173,9 @@
     if (on) {
       this.stallTimer = setTimeout(function () {
         // film ou épisode bloqué en plein milieu : on relance au même endroit (ou un peu plus loin)
-        if (self.recover()) return;
+        if (self.recover() || self.reconnectLive()) return;
         self.showError('Le flux met du temps à répondre…', 'La chaîne est peut-être hors ligne ou ton nombre d\'écrans est atteint.');
-      }, !this.isLive() && this.hasPlayed ? 12000 : 25000);
+      }, this.hasPlayed ? 12000 : 25000);
     }
   };
 
@@ -196,16 +201,51 @@
     return true;
   };
 
+  // Chaîne en direct qui se coupe alors qu'elle marchait : on se reconnecte tout seul,
+  // en espaçant les essais (le fournisseur met parfois une minute à revenir).
+  var LIVE_WAITS = [500, 2000, 4000, 8000, 15000, 30000];
+  function otherFormat(url) {
+    if (!/\/live\/[^/]+\/[^/]+\/\d+\.(m3u8|ts)$/.test(url || '')) return '';
+    return /\.m3u8$/.test(url) ? url.replace(/\.m3u8$/, '.ts') : url.replace(/\.ts$/, '.m3u8');
+  }
+  PlayerScreen.prototype.reconnectLive = function () {
+    var self = this;
+    if (!this.isLive() || !this.hasPlayed || this.suspended) return false;
+    // la chaîne a tenu une minute depuis la dernière coupure : on repart de zéro
+    if (this.livePlayingAt && Date.now() - this.livePlayingAt > 60000) this.liveTries = 0;
+    this.livePlayingAt = 0;
+    var waits = global.CANAPE_LIVE_WAITS || LIVE_WAITS;
+    if (this.liveTries >= waits.length) return false;
+    var wait = waits[this.liveTries++];
+    // au 3e essai, on tente aussi l'autre format du fournisseur (.m3u8 / .ts)
+    var url = (this.liveTries === 3 && otherFormat(this.currentUrl)) || this.currentUrl;
+    this.errorBox.style.display = 'none';
+    this.loading(true);
+    clearTimeout(this.stallTimer);
+    if (this.liveTries === 2) global.toast('Chaîne coupée : reconnexion…');
+    clearTimeout(this.liveTimer);
+    this.liveTimer = setTimeout(function () {
+      self.playUrl(url);
+      self.loading(true);
+    }, wait);
+    return true;
+  };
+
   PlayerScreen.prototype.onError = function () {
     if (!this.isLive() && this.recover()) return;
+    if (this.reconnectLive()) return;
     // Un flux Xtream refusé en HLS passe souvent en MPEG-TS (et inversement) : on essaie une fois.
     var url = this.currentUrl || '';
-    if (this.isLive() && !this.retried && /\/live\/[^/]+\/[^/]+\/\d+\.(m3u8|ts)$/.test(url)) {
+    if (this.isLive() && !this.hasPlayed && !this.retried && otherFormat(url)) {
       this.retried = true;
-      this.playUrl(/\.m3u8$/.test(url) ? url.replace(/\.m3u8$/, '.ts') : url.replace(/\.ts$/, '.m3u8'));
+      this.playUrl(otherFormat(url));
       return;
     }
     this.loading(false);
+    var acc = global.Library.data && global.Library.data.account;
+    if (acc && acc.expires && acc.expires < Date.now()) {
+      return this.showError('Ton abonnement a expiré', 'Il s\'est terminé le ' + U.dayMonth(acc.expires) + '. Une fois renouvelé, recharge la playlist dans les Réglages.');
+    }
     this.showError('Impossible de lire ' + (this.isLive() ? 'cette chaîne' : 'cette vidéo'),
       this.isLive() ? 'Essaie une autre chaîne, ou change le format des chaînes dans les Réglages.' : 'Le format du fichier n\'est peut-être pas pris en charge par la TV.');
   };
@@ -219,6 +259,11 @@
   };
 
   PlayerScreen.prototype.onEnded = function () {
+    // une chaîne en direct n'a pas de fin : c'est le fournisseur qui a coupé
+    if (this.isLive()) {
+      if (!this.reconnectLive()) this.onError();
+      return;
+    }
     this.ended = true;
     if (!this.isLive()) UserData.markWatched(this.item);
     // minuteur « à la fin de l'épisode » : on s'arrête là
@@ -254,6 +299,8 @@
 
   PlayerScreen.prototype.saveProgress = function () {
     if (!this.item || this.isLive()) return;
+    // changement de vidéo en cours : le lecteur donne encore la position de l'ancienne
+    if (this.switching) return;
     var v = this.video;
     if (this.startPos) return; // la reprise n'est pas encore faite : ne pas écraser la position enregistrée
     if (this.ended) { this.ended = false; return; }
@@ -761,11 +808,13 @@
     this.resumeAt = this.isLive() ? 0 : (this.video.currentTime || 0);
     this.wasPaused = this.video.paused;
     clearTimeout(this.stallTimer);
+    clearTimeout(this.liveTimer);
     if (this.isLive()) {
       // en direct, on coupe le flux pour ne pas consommer la connexion (ni un écran de l'abonnement)
       try { this.video.pause(); this.video.removeAttribute('src'); this.video.load(); } catch (e) { /* rien */ }
     } else {
       try { this.video.pause(); } catch (e2) { /* rien */ }
+      if (this.video.suspend) this.video.suspend();
     }
   };
 
@@ -775,6 +824,13 @@
     if (this.isLive()) {
       this.loading(true);
       this.playUrl(this.currentUrl || this.item.url);
+      this.showOsd(true);
+    } else if (this.video.restore && !this.video.restore()) {
+      // la TV a libéré le lecteur pendant l'absence : on rouvre la vidéo au même endroit
+      this.startPos = this.resumeAt;
+      this.startTries = 0;
+      this.loading(true);
+      this.playUrl(this.currentUrl);
       this.showOsd(true);
     } else if (!this.wasPaused) {
       var p = this.video.play();
@@ -1301,6 +1357,7 @@
     clearInterval(this.saveTimer);
     clearTimeout(this.osdTimer);
     clearTimeout(this.stallTimer);
+    clearTimeout(this.liveTimer);
     clearTimeout(this.digitTimer);
     clearTimeout(this.seekTimer);
     var v = this.video;

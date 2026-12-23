@@ -108,6 +108,17 @@
     try { av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX'); } catch (e2) { /* rien */ }
   };
 
+  // --- écran de veille de la TV : coupé pendant la lecture (la TV ne voit pas que ce lecteur affiche une vidéo),
+  //     remis en pause et à la fermeture
+  P._saver = function (on) {
+    if (this._saverOn === on) return;
+    this._saverOn = on;
+    try {
+      var ac = global.webapis.appcommon, st = ac.AppCommonScreenSaverState;
+      ac.setScreenSaver(on ? st.SCREEN_SAVER_ON : st.SCREEN_SAVER_OFF, function () {}, function () {});
+    } catch (e) { /* absent sur ce modèle */ }
+  };
+
   P._close = function () {
     var av = api();
     if (!av) return;
@@ -129,7 +140,7 @@
     this._curText = null;
     this.audioTracks = trackList();
     this.textTracks = trackList();
-    if (!this._src || !av) return;
+    if (!this._src || !av) { this._saver(true); return; }
     try {
       av.open(this._src);
       av.setListener({
@@ -144,6 +155,7 @@
         onstreamcompleted: function () {
           if (tok !== self._token) return;
           self.paused = true;
+          self._saver(true);
           self._emit('ended');
         },
         onerror: function (e) {
@@ -182,6 +194,7 @@
     if (!av || !this._prepared) return;
     try { av.play(); } catch (e) { this.error = { message: e.message }; this._emitLater('error'); return; }
     this.paused = false;
+    this._saver(false);
     this._emit('play');
     this._emit('playing');
   };
@@ -198,7 +211,29 @@
     if (!av || !this._prepared || this.paused) return;
     try { av.pause(); } catch (e) { /* rien */ }
     this.paused = true;
+    this._saver(true);
     this._emit('pause');
+  };
+
+  // --- appli en arrière-plan : Samsung demande de « suspendre » le lecteur, puis de le « restaurer » au retour
+  P.suspend = function () {
+    var av = api();
+    this._suspended = false;
+    if (!av || !this._prepared) return;
+    try { av.suspend(); this._suspended = true; } catch (e) { /* on rouvrira la vidéo au retour */ }
+  };
+  // false : le lecteur n'est plus utilisable, il faut rouvrir la vidéo
+  P.restore = function () {
+    var av = api(), was = this._suspended;
+    this._suspended = false;
+    if (!av || !this._prepared || !was) return false;
+    try {
+      av.restore(this._src, Math.floor(this._time * 1000), false);
+      var st = av.getState();
+      if (st === 'PLAYING') { av.pause(); st = 'PAUSED'; } // l'appli décide elle-même de relancer
+      this._rect();
+      return st === 'PAUSED' || st === 'READY';
+    } catch (e) { return false; }
   };
 
   // --- pistes audio et sous-titres

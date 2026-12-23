@@ -27,7 +27,10 @@ var DEFAULT_UA = 'Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/537.36 (K
 
 // ---------------------------------------------------------------- outils HTTP
 
-function request(target, ua, redirects, done) {
+function request(target, ua, redirects, cb) {
+  var answered = false;
+  // une seule réponse, même si la connexion casse après coup
+  function done(err, res, stream) { if (!answered) { answered = true; cb(err, res, stream); } }
   var parsed;
   try { parsed = urlLib.parse(target); } catch (e) { return done(e); }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -60,6 +63,10 @@ function request(target, ua, redirects, done) {
     var enc = (res.headers['content-encoding'] || '').toLowerCase();
     if (enc === 'gzip') stream = res.pipe(zlib.createGunzip());
     else if (enc === 'deflate') stream = res.pipe(zlib.createInflate());
+    // connexion coupée en cours de route : signalée à celui qui lit (sinon, sur les TV récentes, le service s'arrête)
+    var broken = false;
+    function cut() { if (!broken) { broken = true; stream.emit('error', new Error('Connexion coupée')); } }
+    if (stream !== res) { res.on('error', cut); res.on('aborted', cut); }
     done(null, res, stream);
   });
   req.setTimeout(30000, function () { req.abort(); });
